@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.5
+
+- Each stat in the menu now shows what the game holds for it right now, next to your slider value: the
+  fitness app level (0/4 to 4/4) for Strength, Cardio and Focus, the character attribute rank for
+  Strength, Cardio, Health, Focus and Shooting, and any game stat found for the others. A stat the game
+  has nothing for shows "no game stat", so you can see which sliders do something.
+- Known: the phone's fitness app and the character's body may not follow the values this mod writes.
+  The mod writes the app's level stat directly; the game's own fitness code keeps its own copy of the
+  level, which it updates only when the game raises its stat-changed event. Under investigation.
+- Built on VIper framework 8711262f.
+
 ## v0.2.4
 
 - **Fix: no more crash when the menu opens.** The previous release was built on a VIper menu change (text that shrinks to fit) that made the game crash with a "device removed" error whenever this mod's menu opened. The menu is back to the VIper 0.2.24 one; your keys and settings are kept (VIper 8711262f).

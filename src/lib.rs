@@ -1,4 +1,4 @@
-//! Max Fitness Stats (`viper_max_fitness_stats` v0.2.1): 1-click Max All Fitness Stats,
+//! Max Fitness Stats (`viper_max_fitness_stats` v0.2.5): 1-click Max All Fitness Stats,
 //! individual Strength / Cardio / Health / Focus / Lung Capacity / Shooting / Stealth /
 //! Flying / Driving sliders (0–100%), Phone Fitness App (0/4..4/4) stat sync, and
 //! Infinite Focus / Special Ability lock.
@@ -804,6 +804,54 @@ impl State {
         }
     }
 
+    /// What the game holds for `stat` right now, read back after any write: `(short, long)` for the
+    /// menu row's detail and description. Only values the game really has are shown; a stat with
+    /// nothing to read says so.
+    fn live_readout(&mut self, g: &Game<'_>, stat: FitnessStat) -> (String, String) {
+        self.natives.ensure();
+        self.probe_stats(g);
+        let ped = g.player().ok().and_then(|p| p.entity().handle().ok());
+        let char_info = self.natives.current_char_stat_id();
+        let mut short: Vec<String> = Vec::new();
+        let mut long: Vec<String> = Vec::new();
+
+        if let Some(item) = stat.phone_fitness_item() {
+            let st = Stat::new(STAT_BASE_FITNESS_LEVEL, item, protag_stat_scope(char_info));
+            if let Some(v) = st.int(g) {
+                short.push(format!("app {v}/4"));
+                long.push(format!("fitness app level {v}/4"));
+            }
+        }
+        if let (Some(h), Some(&(attr, max))) = (ped, stat.ped_attributes().first()) {
+            if let Some(r) = self.natives.get_attr_rank(h, attr) {
+                short.push(format!("{r}/{max}"));
+                long.push(format!("character attribute #{attr} rank {r}/{max}"));
+            }
+        }
+        for ms in self.matched_stats.iter().filter(|m| m.category == stat.index()) {
+            let v = match ms.kind {
+                StatValueKind::Int => ms.stat.int(g).map(|v| format!("{v}")),
+                StatValueKind::Float => ms.stat.float(g).map(|v| format!("{v:.0}")),
+            };
+            if let Some(v) = v {
+                if short.len() < 2 {
+                    short.push(format!("stat {v}"));
+                }
+                long.push(format!("stat {:08X}/{:08X} = {v}", ms.stat.base, ms.stat.scope));
+            }
+        }
+        if stat == FitnessStat::LungCapacity {
+            long.push(String::from("sets how long you can stay under water (10 s at 0%, 1000 s at 100%)"));
+        }
+        if short.is_empty() {
+            return (
+                String::from("no game stat"),
+                String::from("Game now: this game has no stat for it that the mod can read or set, so this slider changes nothing you can check."),
+            );
+        }
+        (short.join(" "), format!("Game now: {}.", long.join(", ")))
+    }
+
     fn apply_all_stats(&mut self, g: &Game<'_>, verbose_log: bool) {
         for stat in ALL_STATS {
             self.apply_stat(g, stat, verbose_log);
@@ -985,10 +1033,11 @@ impl FitnessMenu {
 
         for s in ALL_STATS {
             let pct = st.levels[s.index()];
+            let (now, now_long) = st.live_readout(g, s);
             rows.push(
                 Row::submenu(s.label())
-                    .detail(slider_bar(pct))
-                    .description(s.description()),
+                    .detail(format!("{pct}% | {now}"))
+                    .description(format!("{} {now_long}", s.description())),
             );
         }
 
@@ -1017,13 +1066,14 @@ impl FitnessMenu {
             (None, None) => format!("{} ({cur}%)", stat.label()),
         };
 
+        let (_, now_long) = st.live_readout(g, stat);
         let rows: Vec<Row> = SLIDER_STEPS
             .iter()
             .map(|&pct| {
                 let badge = if pct == cur { "selected" } else { "" };
                 Row::action(format!("{pct}%  {}", slider_bar(pct)))
                     .detail(badge)
-                    .description(stat.description())
+                    .description(format!("{} {now_long}", stat.description()))
             })
             .collect();
 
@@ -1173,7 +1223,7 @@ fn register(m: &mut Mod) {
             let mut st = s_start.borrow_mut();
             st.load(g);
             st.natives.ensure();
-            viper::log!("max-fitness-stats v0.2.1 ready");
+            viper::log!("max-fitness-stats v0.2.5 ready");
             if st.lock_stats {
                 st.apply_all_stats(g, false);
             }
