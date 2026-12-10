@@ -1,0 +1,7 @@
+# What the VIper marketplace needs to know about this mod. The version is the one in Cargo.toml.
+id = "max-fitness-stats"
+dll = "viper_max_fitness_stats.dll"
+name = "Max Fitness Stats"
+description = "One-click Max All Fitness Stats (Strength/Muscle, Cardio/Stamina, Health/Vitality, Focus/Special Ability, Shooting, Lung Capacity, Stealth, Driving, Flying) plus 0-100% sliders and Infinite Focus. v0.2.2 fixes Infinite Focus / Keep Stats Locked cancelling active Focus when pressing both sticks, and includes Phone Fitness App 4/4 tier updates."
+license = "GPL-3.0-or-later"
+abi = 2
