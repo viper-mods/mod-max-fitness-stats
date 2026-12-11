@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.8
+
+- **New: Body: Muscle and Body: Weight sliders** (0-100%), at the top of the menu. Muscle sets how muscular your character is (the game's own body muscle value) plus the fitness app's Muscle level; Weight sets the game's body weight value (50% is the normal build) plus the app's Weight level. Weight is never touched by Max All, and "Don't change (the game decides)" hands it back to the game.
+- **Fix: the fitness app levels now stick.** The mod writes them through the game's own stat setter, so Muscle, Cardio, Focus and Weight show the level you picked (tested: 4/4, 4/4, 4/4 and 3/4 held while Lock was on). The game only accepts the write once your save has finished loading, a few seconds after you're in the world; Lock retries until it does.
+- **Lock** ("Keep Custom Stat Levels Locked") now puts your values back every 3 seconds if the game changes them (training, eating, missions).
+- Strength no longer changes the body: it covers melee stamina and strength only. If you had set Strength before, Body: Muscle starts at that value.
+- Every row now says in plain words what it changes.
+- Known: if you also use No Hunger, it keeps Weight at 50% or more.
+- Built on VIper framework 7b79e34b.
+
 ## v0.2.7
 
 - **Controller menus work alongside every other mod**: **L3 + R3** opens the newest mod's "VIper Mods" picker even when older mods are installed, and while any mod menu is open the game gets no controller or menu-key input at all (B no longer punches, D-pad up no longer opens the phone) until you let go of the buttons. Native DualSense under every runtime, LARP included (VIper 707533a1).

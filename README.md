@@ -1,6 +1,6 @@
 # Max Fitness Stats
 
-Max Fitness Stats: 1-click max all physical stats, individual Strength/Cardio/Agility/Lung/Shooting/Stealth/Flying/Driving sliders, and Infinite Focus / Special Ability lock.
+Max Fitness Stats: Muscle and Weight body sliders, 1-click max all fitness stats, per-stat sliders (Strength, Cardio, Health, Focus, Lung Capacity, Shooting, Stealth, Flying, Driving), a Lock that keeps your values, and Infinite Focus / Stamina.
 
 A [VIper](https://github.com/viper-community/viper) mod for GTA VI. Install it from the mod store
 in the VIper launcher.

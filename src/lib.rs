@@ -1,5 +1,5 @@
-//! Max Fitness Stats (`viper_max_fitness_stats` v0.2.5): 1-click Max All Fitness Stats,
-//! individual Strength / Cardio / Health / Focus / Lung Capacity / Shooting / Stealth /
+//! Max Fitness Stats (`viper_max_fitness_stats` v0.2.8): 1-click Max All Fitness Stats,
+//! Muscle and Weight body sliders, individual Strength / Cardio / Health / Focus / Lung Capacity / Shooting / Stealth /
 //! Flying / Driving sliders (0–100%), Phone Fitness App (0/4..4/4) stat sync, and
 //! Infinite Focus / Special Ability lock.
 //!
@@ -29,6 +29,8 @@
 //! - `CStatsMgr` direct setters (bypassing script-context gate after `STAT_ID_IS_VALID` check):
 //!   - `parse_stat_id`: `0x140CA35D0` (RVA `0x00CA35D0`)
 //!   - `CStatsMgr_SetInt`: `0x14332F990` (RVA `0x0332F990`)
+//!   - `StatSetInt` (game's own checked setter, parses the id's flags and calls SetInt):
+//!     `0x14447C640` (RVA `0x0447C640`, `(StatId12*, value) -> bool`)
 //!   - `CStatsMgr_SetFloat`: `0x14332F9D0` (RVA `0x0332F9D0`)
 //!   - `CStatsMgr_SetBool`: `0x14332FA20` (RVA `0x0332FA20`)
 
@@ -74,8 +76,10 @@ const HASH_SET_MAX_TIME_UNDERWATER: u64 = 0xD726_1ADD_945B_D73A;
 
 // Verified CStatsMgr RVAs in game_scarlett_master.exe (build 1.0.2.1).
 const RVA_PARSE_STAT_ID: u32 = 0x00CA_35D0;
-const RVA_STATS_SET_INT: u32 = 0x0332_F990;
 const RVA_STATS_SET_FLOAT: u32 = 0x0332_F9D0;
+// The game's own int stat setter: `(parsed StatId*, value) -> bool`. It runs the stats manager's
+// gate (0x140CA36D0) first and passes the id's flags on; 0.2.5 called SetInt directly instead.
+const RVA_STAT_SET_INT_CHECKED: u32 = 0x0447_C640;
 
 // Verified Phone Fitness App CStatsMgr stat hashes in game_scarlett_master.exe (build 1.0.2.1):
 // - Protagonist stat scopes (0x1427C2F78, 0x143316B09, 0x145730D66/0x145730DA1):
@@ -105,6 +109,7 @@ const ATTR_STAMINA: i32 = 1; // PA_Stamina (max 10)
 const ATTR_MELEE_STAMINA: i32 = 2; // PA_MeleeStamina (max 25)
 const ATTR_SPECIAL_ABILITY: i32 = 3; // PA_SpecialAbility (0..100)
 const ATTR_STRENGTH: i32 = 19; // MTR_Strength (max 10)
+const ATTR_BODY_WEIGHT: i32 = 14; // SA_BodyWeight (0..100; 50 = the game's normal build)
 const ATTR_GRIT: i32 = 20; // MTR_Grit (max 10)
 const ATTR_HEALTH_REGEN: i32 = 24; // PA_HealthRegeneration (0..100)
 const ATTR_STAMINA_REGEN: i32 = 25; // PA_StaminaRegeneration (0..100)
@@ -139,9 +144,16 @@ enum FitnessStat {
     Stealth = 6,
     Flying = 7,
     Driving = 8,
+    Muscle = 9,
+    Weight = 10,
 }
 
-const ALL_STATS: [FitnessStat; 9] = [
+const STAT_COUNT: usize = 11;
+
+/// Menu order: the two body sliders first, then the skills.
+const ALL_STATS: [FitnessStat; STAT_COUNT] = [
+    FitnessStat::Muscle,
+    FitnessStat::Weight,
     FitnessStat::Strength,
     FitnessStat::Cardio,
     FitnessStat::Health,
@@ -160,7 +172,9 @@ impl FitnessStat {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Strength => "Strength / Muscle",
+            Self::Muscle => "Body: Muscle",
+            Self::Weight => "Body: Weight",
+            Self::Strength => "Strength (melee)",
             Self::Cardio => "Cardio / Stamina",
             Self::Health => "Health / Vitality",
             Self::Focus => "Focus / Special Ability",
@@ -174,6 +188,8 @@ impl FitnessStat {
 
     fn store_key(self) -> &'static str {
         match self {
+            Self::Muscle => "max_fitness.muscle",
+            Self::Weight => "max_fitness.weight",
             Self::Strength => "max_fitness.strength",
             Self::Cardio => "max_fitness.cardio",
             Self::Health => "max_fitness.health",
@@ -188,15 +204,17 @@ impl FitnessStat {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Strength => "Boosts Body Muscle (#29), Melee Stamina Max/Regen (#32/#2/#26), and Strength (#19)",
-            Self::Cardio => "Boosts Stamina Max/Regen (#31/#1/#25), sprint endurance, and recharge rate",
-            Self::Health => "Boosts Health Max (#30), Health Rank (#0), and Health Regeneration (#24)",
-            Self::Focus => "Boosts Special Ability Max (#33), Special Ability (#3), and Focus Regen (#27)",
-            Self::LungCapacity => "Boosts underwater breath time (up to 1000s at 100%) and lung stat",
-            Self::Shooting => "Boosts Shooting Skill (#35), Grit (#20), and weapon accuracy",
-            Self::Stealth => "Boosts stealth skill stat across SP/story scopes",
-            Self::Flying => "Boosts flying skill stat across SP/story scopes",
-            Self::Driving => "Boosts driving skill stat across SP/story scopes",
+            Self::Muscle => "How muscular your character is (the game's body muscle value, 0-100) and the fitness app's Muscle level. 0% = slim, 100% = most muscular. Max All sets it to 100%.",
+            Self::Weight => "How heavy your character is (the game's body weight value, 0-100; 50% is the game's normal build) and the fitness app's Weight level. Not touched by Max All. No Hunger keeps it at 50% or more.",
+            Self::Strength => "Melee stamina and strength: how long you can fight and how hard you hit. Does not change the body; use Body: Muscle for that.",
+            Self::Cardio => "Stamina: how long you can sprint, swim and climb, and how fast it recharges.",
+            Self::Health => "Maximum health and how fast it regenerates. 100% also refills your health.",
+            Self::Focus => "Focus / special ability: meter size and how fast it refills, and the fitness app's Focus level.",
+            Self::LungCapacity => "How long you can stay under water: 10 s at 0%, 1000 s at 100%.",
+            Self::Shooting => "Shooting skill and weapon accuracy.",
+            Self::Stealth => "Stealth skill, if this game version has a stat for it (see 'Game now').",
+            Self::Flying => "Flying skill, if this game version has a stat for it (see 'Game now').",
+            Self::Driving => "Driving skill, if this game version has a stat for it (see 'Game now').",
         }
     }
 
@@ -206,8 +224,9 @@ impl FitnessStat {
     /// event `0x233` to update HUD/character menu bars.
     fn ped_attributes(self) -> &'static [(i32, i32)] {
         match self {
+            Self::Muscle => &[(ATTR_BODY_MUSCLE, 100)],
+            Self::Weight => &[(ATTR_BODY_WEIGHT, 100)],
             Self::Strength => &[
-                (ATTR_BODY_MUSCLE, 100),
                 (ATTR_MELEE_STAMINA_MAX, 100),
                 (ATTR_MELEE_STAMINA_REGEN, 100),
                 (ATTR_MELEE_STAMINA, 25),
@@ -239,7 +258,8 @@ impl FitnessStat {
     /// Matching item hash for GTA VI's Phone Fitness App `Stat(0x29BF0DEE, item, protag_scope)`.
     fn phone_fitness_item(self) -> Option<u32> {
         match self {
-            Self::Strength => Some(ITEM_MUSCLE),
+            Self::Muscle => Some(ITEM_MUSCLE),
+            Self::Weight => Some(ITEM_WEIGHT),
             Self::Cardio => Some(ITEM_CARDIO),
             Self::Focus => Some(ITEM_FOCUS),
             _ => None,
@@ -248,7 +268,8 @@ impl FitnessStat {
 
     fn stat_base_names(self) -> &'static [&'static str] {
         match self {
-            Self::Strength => &["STRENGTH", "MUSCLE", "SP0_STRENGTH", "SP1_STRENGTH", "STAT_STRENGTH"],
+            Self::Muscle | Self::Weight => &[],
+            Self::Strength => &["STRENGTH", "SP0_STRENGTH", "SP1_STRENGTH", "STAT_STRENGTH"],
             Self::Cardio => &[
                 "STAMINA",
                 "CARDIO",
@@ -258,7 +279,12 @@ impl FitnessStat {
                 "SP1_CARDIO",
             ],
             Self::Health => &["HEALTH", "SP0_HEALTH", "SP1_HEALTH"],
-            Self::Focus => &["FOCUS", "SPECIAL_ABILITY", "SP0_SPECIAL_ABILITY", "SP1_SPECIAL_ABILITY"],
+            Self::Focus => &[
+                "FOCUS",
+                "SPECIAL_ABILITY",
+                "SP0_SPECIAL_ABILITY",
+                "SP1_SPECIAL_ABILITY",
+            ],
             Self::LungCapacity => &[
                 "LUNG_CAPACITY",
                 "SP0_LUNG_CAPACITY",
@@ -532,23 +558,23 @@ fn protag_stat_scope(char_info: Option<(u32, i32)>) -> u32 {
     }
 }
 
-/// Writes an int stat directly via `CStatsMgr` after verifying `Stat::exists(g)`.
+/// Writes an int stat through the game's own setter (`0x14447C640`), after `Stat::exists(g)`.
 fn write_stat_direct_i32(g: &Game<'_>, stat: Stat, val: i32) -> bool {
     if !stat.exists(g) {
         return false;
     }
     let raw_id: [u32; 4] = [stat.base, stat.item, stat.scope, u32::MAX];
     let mut parsed: [u32; 3] = [0; 3];
-    // SAFETY: `parse_stat_id` (0x140CA35D0) and `CStatsMgr_SetInt` (0x14332F990)
-    // verified in game_scarlett_master.exe; `stat.exists(g)` confirmed the stat is valid.
+    // SAFETY: `parse_stat_id` (0x140CA35D0) fills a 12-byte id; the setter (0x14447C640) is the
+    // game's `(StatId*, u32) -> bool` path (0x14447C600 calls it the same way after parsing).
+    // `stat.exists(g)` confirmed the stat is valid.
     unsafe {
         let parse_fn: extern "C" fn(*const [u32; 4], *mut [u32; 3]) =
             core::mem::transmute(game_addr(RVA_PARSE_STAT_ID));
         parse_fn(&raw_id, &mut parsed);
-
-        let set_fn: extern "C" fn(*const [u32; 3], i32, u64) -> bool =
-            core::mem::transmute(game_addr(RVA_STATS_SET_INT));
-        set_fn(&parsed, val, 1)
+        let set_fn: extern "C" fn(*const [u32; 3], u32) -> u8 =
+            core::mem::transmute(game_addr(RVA_STAT_SET_INT_CHECKED));
+        set_fn(&parsed, val as u32) != 0
     }
 }
 
@@ -568,9 +594,9 @@ fn write_stat_direct(g: &Game<'_>, stat: Stat, kind: StatValueKind, pct: u8) -> 
 
         match kind {
             StatValueKind::Int => {
-                let set_fn: extern "C" fn(*const [u32; 3], i32, u64) -> bool =
-                    core::mem::transmute(game_addr(RVA_STATS_SET_INT));
-                set_fn(&parsed, pct as i32, 1)
+                let set_fn: extern "C" fn(*const [u32; 3], u32) -> u8 =
+                    core::mem::transmute(game_addr(RVA_STAT_SET_INT_CHECKED));
+                set_fn(&parsed, pct as u32) != 0
             }
             StatValueKind::Float => {
                 let set_fn: extern "C" fn(*const [u32; 3], f32, u64) -> bool =
@@ -592,9 +618,17 @@ fn slider_bar(pct: u8) -> String {
     bar
 }
 
+fn default_levels() -> [u8; STAT_COUNT] {
+    let mut l = [100; STAT_COUNT];
+    l[FitnessStat::Weight as usize] = 50;
+    l
+}
+
 struct State {
-    /// Percentage (0..=100) for each of the 9 physical fitness stats.
-    levels: [u8; 9],
+    /// Percentage (0..=100) for each stat, indexed by `FitnessStat::index`.
+    levels: [u8; STAT_COUNT],
+    /// Weight is applied only once the player picked a value (never by Max All).
+    weight_set: bool,
     infinite_focus: bool,
     infinite_stamina: bool,
     lock_stats: bool,
@@ -608,7 +642,8 @@ struct State {
 impl State {
     fn new() -> Self {
         Self {
-            levels: [100; 9],
+            levels: default_levels(),
+            weight_set: false,
             infinite_focus: false,
             infinite_stamina: false,
             lock_stats: false,
@@ -689,14 +724,25 @@ impl State {
                         if let Some((_, cid)) = char_info {
                             self.natives.set_char_attr_pts(cid, attr, target_val);
                         } else {
-                            self.natives.set_attr_base_rank(ped_handle, attr, target_val);
+                            self.natives
+                                .set_attr_base_rank(ped_handle, attr, target_val);
+                        }
+                        if !verbose_log && matches!(stat, FitnessStat::Muscle | FitnessStat::Weight)
+                        {
+                            viper::log!(
+                                "max-fitness-stats: lock: {} attr #{} -> {} (now {:?})",
+                                stat.label(),
+                                attr,
+                                target_val,
+                                self.natives.get_attr_rank(ped_handle, attr)
+                            );
                         }
                     }
 
                     if verbose_log {
                         let rank_after = self.natives.get_attr_rank(ped_handle, attr);
-                        let pts_after =
-                            char_info.and_then(|(_, cid)| self.natives.get_char_attr_pts(cid, attr));
+                        let pts_after = char_info
+                            .and_then(|(_, cid)| self.natives.get_char_attr_pts(cid, attr));
                         viper::log!(
                             "max-fitness-stats: {} attr={} ({}% -> target={}): rank {:?}->{:?}, char_pts {:?}->{:?}",
                             stat.label(),
@@ -720,7 +766,11 @@ impl State {
                             self.natives.set_stamina_recharge(ped_handle, rech);
                         }
                         if pct >= 100 {
-                            let max_s = self.natives.get_max_stamina(ped_handle).unwrap_or(100.0).max(100.0);
+                            let max_s = self
+                                .natives
+                                .get_max_stamina(ped_handle)
+                                .unwrap_or(100.0)
+                                .max(100.0);
                             self.natives.restore_stamina(ped_handle, max_s);
                         }
                     }
@@ -770,10 +820,13 @@ impl State {
                 } else {
                     pct as i32
                 };
-                let ok = write_stat_direct_i32(g, phone_stat, target);
-                if verbose_log {
-                    let after = phone_stat.int(g);
-                    viper::log!(
+                if !verbose_log && before == Some(target) {
+                    // Already there: nothing to write on a Lock tick.
+                } else {
+                    let ok = write_stat_direct_i32(g, phone_stat, target);
+                    {
+                        let after = phone_stat.int(g);
+                        viper::log!(
                         "max-fitness-stats: phone_fitness {} Stat(0x{:08X}, 0x{:08X}, 0x{:08X}) {:?} -> target={} (ok={}) -> {:?}",
                         stat.label(),
                         STAT_BASE_FITNESS_LEVEL,
@@ -784,6 +837,7 @@ impl State {
                         ok,
                         after
                     );
+                    }
                 }
             } else if verbose_log {
                 viper::log!(
@@ -828,7 +882,11 @@ impl State {
                 long.push(format!("character attribute #{attr} rank {r}/{max}"));
             }
         }
-        for ms in self.matched_stats.iter().filter(|m| m.category == stat.index()) {
+        for ms in self
+            .matched_stats
+            .iter()
+            .filter(|m| m.category == stat.index())
+        {
             let v = match ms.kind {
                 StatValueKind::Int => ms.stat.int(g).map(|v| format!("{v}")),
                 StatValueKind::Float => ms.stat.float(g).map(|v| format!("{v:.0}")),
@@ -837,11 +895,16 @@ impl State {
                 if short.len() < 2 {
                     short.push(format!("stat {v}"));
                 }
-                long.push(format!("stat {:08X}/{:08X} = {v}", ms.stat.base, ms.stat.scope));
+                long.push(format!(
+                    "stat {:08X}/{:08X} = {v}",
+                    ms.stat.base, ms.stat.scope
+                ));
             }
         }
         if stat == FitnessStat::LungCapacity {
-            long.push(String::from("sets how long you can stay under water (10 s at 0%, 1000 s at 100%)"));
+            long.push(String::from(
+                "sets how long you can stay under water (10 s at 0%, 1000 s at 100%)",
+            ));
         }
         if short.is_empty() {
             return (
@@ -854,12 +917,17 @@ impl State {
 
     fn apply_all_stats(&mut self, g: &Game<'_>, verbose_log: bool) {
         for stat in ALL_STATS {
+            if stat == FitnessStat::Weight && !self.weight_set {
+                continue;
+            }
             self.apply_stat(g, stat, verbose_log);
         }
     }
 
     fn max_all(&mut self, g: &Game<'_>) {
-        self.levels = [100; 9];
+        let weight = self.levels[FitnessStat::Weight.index()];
+        self.levels = [100; STAT_COUNT];
+        self.levels[FitnessStat::Weight.index()] = weight;
         self.apply_all_stats(g, true);
         let char_info = self.natives.current_char_stat_id();
         if let Ok(me) = g.player() {
@@ -905,9 +973,11 @@ impl State {
     fn refill_focus(&self, ped_handle: Handle) {
         // Fill special ability / focus meter for both primary (0) and secondary (1) slots.
         for ability_type in 0..=1 {
-            self.natives.set_special_disabled(ped_handle, ability_type, false);
+            self.natives
+                .set_special_disabled(ped_handle, ability_type, false);
             for part in 0..=2 {
-                self.natives.fill_special_part(ped_handle, ability_type, part);
+                self.natives
+                    .fill_special_part(ped_handle, ability_type, part);
             }
             self.natives.charge_special(ped_handle, ability_type, 100.0);
         }
@@ -928,7 +998,9 @@ impl State {
         }
         self.natives.ensure();
         let Ok(me) = g.player() else { return };
-        let Ok(ped_handle) = me.entity().handle() else { return };
+        let Ok(ped_handle) = me.entity().handle() else {
+            return;
+        };
 
         if self.infinite_focus {
             self.top_up_focus_gentle(ped_handle);
@@ -938,7 +1010,11 @@ impl State {
             let _ = me.set_infinite_stamina(true);
             self.natives.set_stamina_depletion(ped_handle, 0.0);
             self.natives.set_stamina_recharge(ped_handle, 10.0);
-            let max_s = self.natives.get_max_stamina(ped_handle).unwrap_or(100.0).max(100.0);
+            let max_s = self
+                .natives
+                .get_max_stamina(ped_handle)
+                .unwrap_or(100.0)
+                .max(100.0);
             self.natives.restore_stamina(ped_handle, max_s);
         }
 
@@ -965,6 +1041,10 @@ impl State {
     fn save(&self, g: &Game<'_>) {
         let store = g.store();
         for s in ALL_STATS {
+            if s == FitnessStat::Weight && !self.weight_set {
+                let _ = store.remove(s.store_key());
+                continue;
+            }
             let _ = store.set(s.store_key(), self.levels[s.index()] as i64);
         }
         let _ = store.set("max_fitness.infinite_focus", self.infinite_focus);
@@ -979,8 +1059,17 @@ impl State {
                 self.levels[s.index()] = v.clamp(0, 100) as u8;
             }
         }
-        self.infinite_focus = store.get_bool("max_fitness.infinite_focus").unwrap_or(false);
-        self.infinite_stamina = store.get_bool("max_fitness.infinite_stamina").unwrap_or(false);
+        // Up to 0.2.7 the Strength slider also set the body's muscle.
+        if store.get_i64(FitnessStat::Muscle.store_key()).is_none() {
+            self.levels[FitnessStat::Muscle.index()] = self.levels[FitnessStat::Strength.index()];
+        }
+        self.weight_set = store.get_i64(FitnessStat::Weight.store_key()).is_some();
+        self.infinite_focus = store
+            .get_bool("max_fitness.infinite_focus")
+            .unwrap_or(false);
+        self.infinite_stamina = store
+            .get_bool("max_fitness.infinite_stamina")
+            .unwrap_or(false);
         self.lock_stats = store.get_bool("max_fitness.lock_stats").unwrap_or(false);
     }
 }
@@ -1015,7 +1104,7 @@ impl FitnessMenu {
         rows.push(
             Row::action("Max All Fitness Stats (1-Click)")
                 .detail("100%")
-                .description("Sets all 9 physical/fitness stats, ped max-capacity attributes, and Focus meter to 100%"),
+                .description("Sets every stat below to 100% (Body: Weight excepted) and fills the Focus meter."),
         );
         rows.push(
             Row::toggle("Infinite Focus / Special Ability", st.infinite_focus)
@@ -1028,15 +1117,20 @@ impl FitnessMenu {
         );
         rows.push(
             Row::toggle("Keep Custom Stat Levels Locked", st.lock_stats)
-                .description("Continuously re-applies your chosen slider values every second"),
+                .description("Every 3 seconds, puts your slider values back if the game changed them (training, eating, missions). Off: the game is free to change them again."),
         );
 
         for s in ALL_STATS {
             let pct = st.levels[s.index()];
             let (now, now_long) = st.live_readout(g, s);
+            let mine = if s == FitnessStat::Weight && !st.weight_set {
+                String::from("game")
+            } else {
+                format!("{pct}%")
+            };
             rows.push(
                 Row::submenu(s.label())
-                    .detail(format!("{pct}% | {now}"))
+                    .detail(format!("{mine} | {now}"))
                     .description(format!("{} {now_long}", s.description())),
             );
         }
@@ -1052,7 +1146,11 @@ impl FitnessMenu {
             .player()
             .ok()
             .and_then(|p| p.entity().handle().ok())
-            .and_then(|h| stat.ped_attributes().first().and_then(|&(a, _)| st.natives.get_attr_rank(h, a)));
+            .and_then(|h| {
+                stat.ped_attributes()
+                    .first()
+                    .and_then(|&(a, _)| st.natives.get_attr_rank(h, a))
+            });
         let live_pts = st.natives.current_char_stat_id().and_then(|(_, cid)| {
             stat.ped_attributes()
                 .first()
@@ -1067,21 +1165,39 @@ impl FitnessMenu {
         };
 
         let (_, now_long) = st.live_readout(g, stat);
-        let rows: Vec<Row> = SLIDER_STEPS
+        let untouched = stat == FitnessStat::Weight && !st.weight_set;
+        let mut rows: Vec<Row> = SLIDER_STEPS
             .iter()
             .map(|&pct| {
-                let badge = if pct == cur { "selected" } else { "" };
+                let badge = if pct == cur && !untouched {
+                    "selected"
+                } else {
+                    ""
+                };
                 Row::action(format!("{pct}%  {}", slider_bar(pct)))
                     .detail(badge)
                     .description(format!("{} {now_long}", stat.description()))
             })
             .collect();
+        if stat == FitnessStat::Weight {
+            rows.push(
+                Row::action("Don't change (the game decides)")
+                    .detail(if untouched { "selected" } else { "" })
+                    .description(format!(
+                        "The mod stops setting your weight; eating and exercise change it as usual. {now_long}"
+                    )),
+            );
+        }
 
         let mut page = Page::new(PAGE_STAT_SLIDER, title, rows);
-        let idx = SLIDER_STEPS
-            .iter()
-            .position(|&p| p == cur)
-            .unwrap_or(SLIDER_STEPS.len() - 1);
+        let idx = if untouched {
+            SLIDER_STEPS.len()
+        } else {
+            SLIDER_STEPS
+                .iter()
+                .position(|&p| p == cur)
+                .unwrap_or(SLIDER_STEPS.len() - 1)
+        };
         page.select(idx);
         page
     }
@@ -1191,10 +1307,26 @@ impl MenuHandler for FitnessMenu {
                 page: PAGE_STAT_SLIDER,
                 row,
             } => {
-                if let Some(&pct) = SLIDER_STEPS.get(row) {
+                let open = self.state.borrow().open_stat;
+                if open == FitnessStat::Weight && row == SLIDER_STEPS.len() {
+                    {
+                        let mut st = self.state.borrow_mut();
+                        st.weight_set = false;
+                        st.save(g);
+                    }
+                    let _ = g.notify("Body: Weight: the game decides again");
+                    let refreshed = self.build_slider_page(g, open);
+                    if let Some(p) = menu.page_mut() {
+                        p.title = refreshed.title;
+                        p.set_rows(refreshed.rows);
+                    }
+                } else if let Some(&pct) = SLIDER_STEPS.get(row) {
                     let stat = {
                         let mut st = self.state.borrow_mut();
                         let s = st.open_stat;
+                        if s == FitnessStat::Weight {
+                            st.weight_set = true;
+                        }
                         st.levels[s.index()] = pct;
                         st.apply_stat(g, s, true);
                         st.save(g);
@@ -1223,7 +1355,7 @@ fn register(m: &mut Mod) {
             let mut st = s_start.borrow_mut();
             st.load(g);
             st.natives.ensure();
-            viper::log!("max-fitness-stats v0.2.5 ready");
+            viper::log!("max-fitness-stats v0.2.8 ready");
             if st.lock_stats {
                 st.apply_all_stats(g, false);
             }
