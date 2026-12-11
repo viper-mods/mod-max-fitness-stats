@@ -2,6 +2,6 @@
 id = "max-fitness-stats"
 dll = "viper_max_fitness_stats.dll"
 name = "Max Fitness Stats"
-description = "Muscle and Weight body sliders (the game's own body values plus the fitness app levels), one-click Max All Fitness Stats (Strength, Cardio/Stamina, Health, Focus/Special Ability, Shooting, Lung Capacity, Stealth, Driving, Flying), 0-100% sliders for each, a Lock that keeps your values, Infinite Focus and Infinite Stamina. Each row shows what the game holds right now."
+description = "Muscle and Weight sliders (the game's body values plus the fitness app levels; they do not change how the body looks yet), one-click Max All Fitness Stats (Strength, Cardio/Stamina, Health, Focus/Special Ability, Shooting, Lung Capacity, Stealth, Driving, Flying), 0-100% sliders for each, values put back after every load, a Lock that keeps your values while you play, Infinite Focus and Infinite Stamina. Each row shows what the game holds right now."
 license = "GPL-3.0-or-later"
 abi = 2

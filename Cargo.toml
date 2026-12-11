@@ -1,7 +1,7 @@
 [package]
 name = "viper-max-fitness-stats"
 description = "Max Fitness Stats: Muscle and Weight body sliders, 1-click max all fitness stats, per-stat sliders, a Lock, and Infinite Focus / Stamina."
-version = "0.2.9"
+version = "0.2.10"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

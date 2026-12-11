@@ -23,7 +23,7 @@ source = "git+https://github.com/viper-community/viper?rev=3b3fe10fc8693936a8e95
 
 [[package]]
 name = "viper-max-fitness-stats"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "viper",
  "viper-rt",

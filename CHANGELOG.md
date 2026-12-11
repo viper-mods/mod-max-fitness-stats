@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.10
+
+- **Your values are put back after every load.** The game doesn't keep what this mod writes: when a save loads, it brings back its own muscle, weight and fitness app levels. The mod now remembers every value you pick (in its own settings) and puts it back after each load, once the game is ready for it, retrying every 3 seconds until the game reads it back. This works with Lock off too; Lock still also undoes changes the game makes while you play.
+- **"applying…" in the menu.** The game takes a new value a few seconds to half a minute after the mod writes it, so a row now says "applying…" until the game holds the value, instead of showing the old one.
+- **Not fixed yet: the body.** This keeps the stat values and the fitness app levels set while you play, but it does **not** change how your character's body looks. The Body: Muscle and Body: Weight sliders set the game's numbers, but the game doesn't draw the body from them. We're still working out what the game draws it from.
+- Values picked before this version are kept again after you pick them once more (with Lock on, all of them are kept).
+- Fixed the id of one of the fitness app's stats in the mod's diagnostic log (0x6A2105EE).
+
 ## v0.2.9
 
 - **New controller chord: View + D-pad down** (hold it, 600 ms) opens the mod menus, instead of L3 + R3, which also is the game's focus mode. Change it with `pad_menu_chord` under `[viper]` in this mod's settings (for example `"L3+R3"` for the old one), and `pad_menu_hold_ms` for the hold time. Every mod uses the same chord. Arrow keys and controller buttons count once in menus. New: `game_language` under `[viper]` runs the game in any of its 13 languages, Japanese included (VIper 3b3fe10f).

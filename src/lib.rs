@@ -1,4 +1,4 @@
-//! Max Fitness Stats (`viper_max_fitness_stats` v0.2.8): 1-click Max All Fitness Stats,
+//! Max Fitness Stats (`viper_max_fitness_stats` v0.2.10): 1-click Max All Fitness Stats,
 //! Muscle and Weight body sliders, individual Strength / Cardio / Health / Focus / Lung Capacity / Shooting / Stealth /
 //! Flying / Driving sliders (0–100%), Phone Fitness App (0/4..4/4) stat sync, and
 //! Infinite Focus / Special Ability lock.
@@ -99,6 +99,15 @@ const ITEM_MUSCLE: u32 = 0xBA36_579A; // joaat("MUSCLE")
 const ITEM_CARDIO: u32 = 0x151F_A137; // joaat("CARDIO")
 const ITEM_FOCUS: u32 = 0xE391_E9E5; // joaat("FOCUS")
 const ITEM_WEIGHT: u32 = 0x9C0E_774C; // joaat("WEIGHT")
+// The two companion stats the game's fitness tracker (0x143316210) keeps next to each level stat,
+// same item and scope. Earlier notes had the first as 0x6A2101EE: that id is wrong.
+const STAT_BASE_FITNESS_COMPANION_A: u32 = 0x6A21_05EE;
+const STAT_BASE_FITNESS_COMPANION_B: u32 = 0xBC5B_FE69;
+
+/// How often a pending re-apply is retried, in 200 ms ticks (3 s).
+const REAPPLY_EVERY_TICKS: u8 = 15;
+/// How long a re-apply keeps retrying before it gives up and logs (10 minutes of 3 s tries).
+const REAPPLY_MAX_TRIES: u16 = 200;
 
 // Verified GTA VI 1.0.2.1 ePedAttribute enum (37 entries, 0..0x25, .rdata @ 0x146530D20,
 // parEnumData @ 0x146D30BE8). Note: PA_MeleeStamina (2) shifted PA_SpecialAbility to 3,
@@ -204,8 +213,8 @@ impl FitnessStat {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Muscle => "How muscular your character is (the game's body muscle value, 0-100) and the fitness app's Muscle level. 0% = slim, 100% = most muscular. Max All sets it to 100%.",
-            Self::Weight => "How heavy your character is (the game's body weight value, 0-100; 50% is the game's normal build) and the fitness app's Weight level. Not touched by Max All. No Hunger keeps it at 50% or more.",
+            Self::Muscle => "The game's body muscle value (0-100) and the fitness app's Muscle level. Does not change how the body looks yet. Max All sets it to 100%.",
+            Self::Weight => "The game's body weight value (0-100; 50% is the game's normal) and the fitness app's Weight level. Does not change how the body looks yet. Not touched by Max All. No Hunger keeps it at 50% or more.",
             Self::Strength => "Melee stamina and strength: how long you can fight and how hard you hit. Does not change the body; use Body: Muscle for that.",
             Self::Cardio => "Stamina: how long you can sprint, swim and climb, and how fast it recharges.",
             Self::Health => "Maximum health and how fast it regenerates. 100% also refills your health.",
@@ -618,6 +627,20 @@ fn slider_bar(pct: u8) -> String {
     bar
 }
 
+fn bit(stat: FitnessStat) -> u16 {
+    1 << stat.index()
+}
+
+/// The fitness app tier for `pct`: the app shows 0/4..4/4, so a live value in 0..=4 takes a tier,
+/// anything larger the percentage itself.
+fn app_target(live: Option<i32>, pct: u8) -> i32 {
+    if live.unwrap_or(0) <= 4 {
+        (((pct as i32) * 4 + 50) / 100).clamp(0, 4)
+    } else {
+        pct as i32
+    }
+}
+
 fn default_levels() -> [u8; STAT_COUNT] {
     let mut l = [100; STAT_COUNT];
     l[FitnessStat::Weight as usize] = 50;
@@ -633,6 +656,15 @@ struct State {
     infinite_stamina: bool,
     lock_stats: bool,
     lock_tick_counter: u8,
+    /// Stats the player picked a value for (bit = `FitnessStat::index`): these are kept and put
+    /// back after every load.
+    chosen: u16,
+    /// Chosen stats whose value the game doesn't hold yet (written, not read back).
+    pending: u16,
+    reapply_tick: u8,
+    reapply_tries: u16,
+    /// The player's ped handle when last seen: a new one means a save (re)loaded.
+    last_ped: Option<Handle>,
     open_stat: FitnessStat,
     stats_probed: bool,
     matched_stats: Vec<MatchedStat>,
@@ -648,6 +680,11 @@ impl State {
             infinite_stamina: false,
             lock_stats: false,
             lock_tick_counter: 0,
+            chosen: 0,
+            pending: 0,
+            reapply_tick: 0,
+            reapply_tries: 0,
+            last_ped: None,
             open_stat: FitnessStat::Strength,
             stats_probed: false,
             matched_stats: Vec::new(),
@@ -815,11 +852,7 @@ impl State {
                 let before = phone_stat.int(g);
                 // Phone Fitness App displays discrete 0/4..4/4 tiers; if live value is in 0..=4,
                 // scale 0..=100% into 0..=4 (100% -> 4), otherwise write 0..=100 directly.
-                let target = if before.unwrap_or(0) <= 4 {
-                    (((pct as i32) * 4 + 50) / 100).clamp(0, 4)
-                } else {
-                    pct as i32
-                };
+                let target = app_target(before, pct);
                 if !verbose_log && before == Some(target) {
                     // Already there: nothing to write on a Lock tick.
                 } else {
@@ -855,6 +888,90 @@ impl State {
             if ms.category == cat_idx {
                 let _ = write_stat_direct(g, ms.stat, ms.kind, pct);
             }
+        }
+    }
+
+    /// The stats the player picked values for, as they stand (Weight only while it is set).
+    fn kept(&self) -> u16 {
+        let mut m = self.chosen;
+        if !self.weight_set {
+            m &= !bit(FitnessStat::Weight);
+        }
+        m
+    }
+
+    /// Whether the game holds this stat's value: its main character attribute and its fitness
+    /// app level, where it has them. Stats with nothing to read count as held once written.
+    fn reads_back(&mut self, g: &Game<'_>, stat: FitnessStat) -> bool {
+        self.natives.ensure();
+        let pct = self.levels[stat.index()].min(100);
+        if let Some(&(attr, max_scale)) = stat.ped_attributes().first() {
+            let want = ((pct as i32) * max_scale + 50) / 100;
+            let Some(h) = g.player().ok().and_then(|p| p.entity().handle().ok()) else {
+                return false;
+            };
+            if self.natives.get_attr_rank(h, attr) != Some(want) {
+                return false;
+            }
+        }
+        if let Some(item) = stat.phone_fitness_item() {
+            let scope = protag_stat_scope(self.natives.current_char_stat_id());
+            let st = Stat::new(STAT_BASE_FITNESS_LEVEL, item, scope);
+            if st.exists(g) {
+                let live = st.int(g);
+                if live != Some(app_target(live, pct)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Puts the kept values back from now on, retrying until the game holds them.
+    fn start_reapply(&mut self, why: &str) {
+        self.pending = self.kept();
+        self.reapply_tick = REAPPLY_EVERY_TICKS - 1;
+        self.reapply_tries = 0;
+        if self.pending != 0 {
+            viper::log!("max-fitness-stats: {why}: putting your values back (stats 0x{:03X})", self.pending);
+        }
+    }
+
+    /// One re-apply round: stats the game holds are done, the others are written again.
+    fn reapply_round(&mut self, g: &Game<'_>) {
+        self.pending &= self.kept();
+        if self.pending == 0 {
+            return;
+        }
+        self.reapply_tick = self.reapply_tick.wrapping_add(1);
+        if self.reapply_tick < REAPPLY_EVERY_TICKS {
+            return;
+        }
+        self.reapply_tick = 0;
+        self.reapply_tries += 1;
+        for stat in ALL_STATS {
+            if self.pending & bit(stat) == 0 {
+                continue;
+            }
+            if self.reads_back(g, stat) {
+                self.pending &= !bit(stat);
+                viper::log!(
+                    "max-fitness-stats: {} {}% held by the game (try {})",
+                    stat.label(),
+                    self.levels[stat.index()],
+                    self.reapply_tries
+                );
+            } else {
+                self.apply_stat(g, stat, false);
+            }
+        }
+        if self.pending != 0 && self.reapply_tries >= REAPPLY_MAX_TRIES {
+            viper::log!(
+                "max-fitness-stats: the game still refuses stats 0x{:03X} after {} tries; giving up until the next load or pick",
+                self.pending,
+                self.reapply_tries
+            );
+            self.pending = 0;
         }
     }
 
@@ -928,7 +1045,13 @@ impl State {
         let weight = self.levels[FitnessStat::Weight.index()];
         self.levels = [100; STAT_COUNT];
         self.levels[FitnessStat::Weight.index()] = weight;
+        for s in ALL_STATS {
+            self.chosen |= bit(s);
+        }
         self.apply_all_stats(g, true);
+        self.pending = self.kept();
+        self.reapply_tick = 0;
+        self.reapply_tries = 0;
         let char_info = self.natives.current_char_stat_id();
         if let Ok(me) = g.player() {
             if let Ok(ped_handle) = me.entity().handle() {
@@ -960,10 +1083,14 @@ impl State {
                 let s_f = Stat::new(STAT_BASE_FITNESS_LEVEL, ITEM_FOCUS, scope).int(g);
                 let s_w = Stat::new(STAT_BASE_FITNESS_LEVEL, ITEM_WEIGHT, scope).int(g);
                 let agg_m = Stat::new(STAT_BASE_FITNESS_AGG, ITEM_MUSCLE, SCOPE_STORY_AGG).int(g);
+                let comp_m = (
+                    Stat::new(STAT_BASE_FITNESS_COMPANION_A, ITEM_MUSCLE, scope).int(g),
+                    Stat::new(STAT_BASE_FITNESS_COMPANION_B, ITEM_MUSCLE, scope).int(g),
+                );
                 let agg_c = Stat::new(STAT_BASE_FITNESS_AGG, ITEM_CARDIO, SCOPE_STORY_AGG).int(g);
                 viper::log!(
-                    "max-fitness-stats: phone_fitness snapshot (scope=0x{:08X}): MUSCLE={:?} CARDIO={:?} FOCUS={:?} WEIGHT={:?} | agg MUSCLE={:?} CARDIO={:?}",
-                    scope, s_m, s_c, s_f, s_w, agg_m, agg_c
+                    "max-fitness-stats: phone_fitness snapshot (scope=0x{:08X}): MUSCLE={:?} CARDIO={:?} FOCUS={:?} WEIGHT={:?} | agg MUSCLE={:?} CARDIO={:?} | MUSCLE companions {:?}",
+                    scope, s_m, s_c, s_f, s_w, agg_m, agg_c, comp_m
                 );
             }
         }
@@ -993,14 +1120,17 @@ impl State {
     }
 
     fn tick(&mut self, g: &Game<'_>) {
-        if !self.infinite_focus && !self.infinite_stamina && !self.lock_stats {
-            return;
-        }
-        self.natives.ensure();
         let Ok(me) = g.player() else { return };
         let Ok(ped_handle) = me.entity().handle() else {
             return;
         };
+        self.natives.ensure();
+        // A new player ped: the game (re)loaded a save and put its own values back.
+        if self.last_ped != Some(ped_handle) {
+            self.last_ped = Some(ped_handle);
+            self.start_reapply("save loaded");
+        }
+        self.reapply_round(g);
 
         if self.infinite_focus {
             self.top_up_focus_gentle(ped_handle);
@@ -1050,6 +1180,7 @@ impl State {
         let _ = store.set("max_fitness.infinite_focus", self.infinite_focus);
         let _ = store.set("max_fitness.infinite_stamina", self.infinite_stamina);
         let _ = store.set("max_fitness.lock_stats", self.lock_stats);
+        let _ = store.set("max_fitness.chosen", self.chosen as i64);
     }
 
     fn load(&mut self, g: &Game<'_>) {
@@ -1071,6 +1202,12 @@ impl State {
             .get_bool("max_fitness.infinite_stamina")
             .unwrap_or(false);
         self.lock_stats = store.get_bool("max_fitness.lock_stats").unwrap_or(false);
+        // Up to 0.2.8 the mod kept no list of picked stats; with Lock on it applied them all.
+        self.chosen = match store.get_i64("max_fitness.chosen") {
+            Some(v) => (v as u16) & ((1 << STAT_COUNT) - 1),
+            None if self.lock_stats => (1 << STAT_COUNT) - 1,
+            None => 0,
+        };
     }
 }
 
@@ -1117,7 +1254,7 @@ impl FitnessMenu {
         );
         rows.push(
             Row::toggle("Keep Custom Stat Levels Locked", st.lock_stats)
-                .description("Every 3 seconds, puts your slider values back if the game changed them (training, eating, missions). Off: the game is free to change them again."),
+                .description("Every 3 seconds, puts your slider values back if the game changed them (training, eating, missions). Off: the values you picked are still put back after every load, but the game may change them while you play."),
         );
 
         for s in ALL_STATS {
@@ -1125,6 +1262,8 @@ impl FitnessMenu {
             let (now, now_long) = st.live_readout(g, s);
             let mine = if s == FitnessStat::Weight && !st.weight_set {
                 String::from("game")
+            } else if st.pending & bit(s) != 0 {
+                format!("{pct}% applying\u{2026}")
             } else {
                 format!("{pct}%")
             };
@@ -1157,11 +1296,12 @@ impl FitnessMenu {
                 .and_then(|&(a, _)| st.natives.get_char_attr_pts(cid, a))
         });
 
+        let applying = if st.pending & bit(stat) != 0 { " applying\u{2026}" } else { "" };
         let title = match (live_rank, live_pts) {
-            (Some(r), Some(p)) => format!("{} ({cur}% | Rank {r} | Pts {p})", stat.label()),
-            (Some(r), None) => format!("{} ({cur}% | Rank {r})", stat.label()),
-            (None, Some(p)) => format!("{} ({cur}% | Pts {p})", stat.label()),
-            (None, None) => format!("{} ({cur}%)", stat.label()),
+            (Some(r), Some(p)) => format!("{} ({cur}%{applying} | Rank {r} | Pts {p})", stat.label()),
+            (Some(r), None) => format!("{} ({cur}%{applying} | Rank {r})", stat.label()),
+            (None, Some(p)) => format!("{} ({cur}%{applying} | Pts {p})", stat.label()),
+            (None, None) => format!("{} ({cur}%{applying})", stat.label()),
         };
 
         let (_, now_long) = st.live_readout(g, stat);
@@ -1287,10 +1427,14 @@ impl MenuHandler for FitnessMenu {
                 {
                     let mut st = self.state.borrow_mut();
                     st.lock_stats = on;
-                    st.save(g);
                     if on {
+                        for s in ALL_STATS {
+                            st.chosen |= bit(s);
+                        }
                         st.apply_all_stats(g, true);
+                        st.start_reapply("Lock on");
                     }
+                    st.save(g);
                 }
                 self.refresh_main(g, menu);
             }
@@ -1312,6 +1456,8 @@ impl MenuHandler for FitnessMenu {
                     {
                         let mut st = self.state.borrow_mut();
                         st.weight_set = false;
+                        st.chosen &= !bit(FitnessStat::Weight);
+                        st.pending &= !bit(FitnessStat::Weight);
                         st.save(g);
                     }
                     let _ = g.notify("Body: Weight: the game decides again");
@@ -1328,7 +1474,13 @@ impl MenuHandler for FitnessMenu {
                             st.weight_set = true;
                         }
                         st.levels[s.index()] = pct;
+                        st.chosen |= bit(s);
                         st.apply_stat(g, s, true);
+                        if !st.reads_back(g, s) {
+                            st.pending |= bit(s);
+                            st.reapply_tick = 0;
+                            st.reapply_tries = 0;
+                        }
                         st.save(g);
                         s
                     };
@@ -1355,10 +1507,7 @@ fn register(m: &mut Mod) {
             let mut st = s_start.borrow_mut();
             st.load(g);
             st.natives.ensure();
-            viper::log!("max-fitness-stats v0.2.8 ready");
-            if st.lock_stats {
-                st.apply_all_stats(g, false);
-            }
+            viper::log!("max-fitness-stats v0.2.10 ready");
         }
         let s_tick = Rc::clone(&s_start);
         g.every(200, move |g| {
