@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.9
+
+- **New controller chord: View + D-pad down** (hold it, 600 ms) opens the mod menus, instead of L3 + R3, which also is the game's focus mode. Change it with `pad_menu_chord` under `[viper]` in this mod's settings (for example `"L3+R3"` for the old one), and `pad_menu_hold_ms` for the hold time. Every mod uses the same chord. Arrow keys and controller buttons count once in menus. New: `game_language` under `[viper]` runs the game in any of its 13 languages, Japanese included (VIper 3b3fe10f).
+
 ## v0.2.8
 
 - **New: Body: Muscle and Body: Weight sliders** (0-100%), at the top of the menu. Muscle sets how muscular your character is (the game's own body muscle value) plus the fitness app's Muscle level; Weight sets the game's body weight value (50% is the normal build) plus the app's Weight level. Weight is never touched by Max All, and "Don't change (the game decides)" hands it back to the game.
