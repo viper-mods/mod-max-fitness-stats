@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.11
+
+- **Fixed: double presses in mod menus.** With several mods installed, one tap of an arrow key,
+  Enter, the D-pad or A / Cross could count twice (moving two rows, or selecting and then closing
+  the menu). Built on VIper 08494111, which stops the controller copy that older mods needed from
+  being read a second time; one updated mod with a menu fixes it for every mod menu.
+
 ## v0.2.10
 
 - **Your values are put back after every load.** The game doesn't keep what this mod writes: when a save loads, it brings back its own muscle, weight and fitness app levels. The mod now remembers every value you pick (in its own settings) and puts it back after each load, once the game is ready for it, retrying every 3 seconds until the game reads it back. This works with Lock off too; Lock still also undoes changes the game makes while you play.
