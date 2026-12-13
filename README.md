@@ -26,3 +26,12 @@ Don't edit `.github/` or `CODEOWNERS`: they come from the VIper template.
 ## License
 
 GPL-3.0-or-later. See `LICENSE`.
+
+## Credits
+
+- **□ΞnCrypTΞD□** (`@.encryptedstudios`, [Discord](https://discord.com/users/455448854045786113)) — claimed & built gym/fitness stats
+- **NymphOoManiac | Matthias** (`@nymphoomaniac`, [Discord](https://discord.com/users/389491576524767233)) — original Training Max Stats request & testing
+- **88** (`@im_u88`, [Discord](https://discord.com/users/1001452709846732820)) — All Stats Max request
+- **Prince Sora** (`@princesora`, [Discord](https://discord.com/users/160186639761539072)) — muscle & weight sliders request
+- **RodWarrior** (`@rodwarrior`, [Discord](https://discord.com/users/211567546820722691)) — save-load persistence testing & bug reports
+- **maa** (`@mandreev`, [Discord](https://discord.com/users/397352169264644096)) — Unlimited Focus request
